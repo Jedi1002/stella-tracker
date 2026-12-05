@@ -1,0 +1,95 @@
+import json
+import re
+from datetime import datetime, timezone
+from playwright.sync_api import sync_playwright
+Map each canonical SKU to its exact supermarket product URLs
+TARGETS = [
+{
+"id": "tesco-10x440",
+"supermarket": "Tesco",
+"sku": "Stella Artois 4.6% 10x440ml Cans",
+"litres": 4.4,
+"loyalty_scheme": "Clubcard",
+"url": "https://www.tesco.com/groceries/en-GB/products/254925782",
+},
+{
+"id": "sainsburys-18x330",
+"supermarket": "Sainsbury's",
+"sku": "Stella Artois 4.6% 18x330ml Bottles",
+"litres": 5.94,
+"loyalty_scheme": "Nectar",
+"url": "https://www.sainsburys.co.uk/gol-ui/product/stella-artois-18x330ml",
+},
+{
+"id": "asda-10x440",
+"supermarket": "Asda",
+"sku": "Stella Artois 4.6% 10x440ml Cans",
+"litres": 4.4,
+"loyalty_scheme": None,
+"url": "https://groceries.asda.com/product/lager/stella-artois-premium-lager-beer-cans/910000446251",
+},
+]
+def extract_prices(page, target):
+page.goto(target["url"], wait_until="domcontentloaded", timeout=45000)
+page.wait_for_timeout(4000) # Let JS loyalty banners finish rendering
+# 1. Pull standard price from embedded Schema.org JSON-LD (most reliable)
+standard_price = None
+scripts = page.locator('script[type="application/ld+json"]').all_inner_texts()
+for raw in scripts:
+try:
+data = json.loads(raw)
+if isinstance(data, list):
+data = next((d for d in data if d.get("@type") == "Product"), {})
+if data.get("@type") == "Product":
+offers = data.get("offers", {})
+if isinstance(offers, list):
+offers = offers[0]
+if "price" in offers:
+standard_price = float(offers["price"])
+break
+except Exception:
+continue
+# 2. Scan visible page text for loyalty card promotional price
+body_text = page.inner_text("body")
+loyalty_price = None
+if target["loyalty_scheme"]:
+# Matches patterns like "£11.00 Clubcard Price" or "Nectar Price £14.50"
+pattern = rf"(?:{target['loyalty_scheme']}[^\d£]{{0,25}}£(\d+.\d{{2}})|£(\d+.\d{{2}})[^\d£]{{0,25}}{target['loyalty_scheme']})"
+match = re.search(pattern, body_text, re.IGNORECASE)
+if match:
+loyalty_price = float(match.group(1) or match.group(2))
+return {
+"id": target["id"],
+"supermarket": target["supermarket"],
+"sku": target["sku"],
+"litres": target["litres"],
+"standardPrice": standard_price,
+"loyaltyPrice": loyalty_price,
+"loyaltyScheme": target["loyalty_scheme"],
+"url": target["url"],
+}
+def main():
+results = []
+with sync_playwright() as p:
+browser = p.chromium.launch(headless=True)
+context = browser.new_context(
+user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+locale="en-GB",
+)
+page = context.new_page()
+for target in TARGETS:
+try:
+item = extract_prices(page, target)
+if item["standardPrice"]:
+results.append(item)
+except Exception as e:
+print(f"Failed {target['id']}: {e}")
+browser.close()
+output = {
+"updatedAt": datetime.now(timezone.utc).isoformat(),
+"items": results,
+}
+with open("prices.json", "w", encoding="utf-8") as f:
+json.dump(output, f, indent=2)
+if __name__ == "__main__":
+main()
