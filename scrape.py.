@@ -1,1 +1,32 @@
 
+name: Daily Supermarket Price Scrape
+on:
+schedule:
+# Runs every day at 06:00 UTC
+cron: '0 6 * * '
+Allows you to click "Run workflow" manually in the Actions tab
+workflow_dispatch:
+permissions:
+contents: write
+jobs:
+scrape:
+runs-on: ubuntu-latest
+steps:
+name: Checkout repository
+uses: actions/checkout@v4
+name: Set up Python
+uses: actions/setup-python@v5
+with:
+python-version: '3.11'
+name: Install Playwright
+run: |
+pip install playwright
+playwright install chromium --with-deps
+name: Run scraper
+run: python scrape.py
+name: Commit and push updated JSON
+run: |
+git config user.name "github-actions[bot]"
+git config user.email "github-actions[bot]@users.noreply.github.com"
+git add .
+git diff --quiet && git diff --staged --quiet || (git commit -m "Update daily Stella prices" && git push)
